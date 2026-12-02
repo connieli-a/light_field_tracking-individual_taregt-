@@ -13,7 +13,7 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
 set(CMAKE_CUDA_ARCHITECTURES 86)
 
-set(OpenCV_DIR "D:/opencv/build/x64/vc16/lib")
+set(OpenCV_DIR "C://app//opencv-4.10.0//install//x64//vc17//lib")
 
 find_package(CUDAToolkit REQUIRED)
 find_package(OpenCV REQUIRED)

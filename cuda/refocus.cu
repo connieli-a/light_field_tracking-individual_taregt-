@@ -296,13 +296,13 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 		 return;
 	 }
 
-	 //cv::Mat certral_image_mat_big;
-	 //cv::resize(central_image_mat, certral_image_mat_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
+	 cv::Mat certral_image_mat_big;
+	 cv::resize(central_image_mat, certral_image_mat_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
 
-	 //cv::Point2f bead_position(cvRound(target.current.x * 10), cvRound(target.current.y * 10));
-	 //cv::drawMarker(certral_image_mat_big, bead_position, cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
-	 //cv::imshow("Central Subaperture Image", certral_image_mat_big);
-	 //cv::waitKey(0);
+	 cv::Point2f bead_position(cvRound(target.current.x * 10), cvRound(target.current.y * 10));
+	 cv::drawMarker(certral_image_mat_big, bead_position, cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
+	 cv::imshow("Central Subaperture Image", certral_image_mat_big);
+	 
 
 	 dim3 block(16, 16);
 	 dim3 grid((n_cols + 15) / 16, (n_rows + 15) / 16, num_depth_plane);
@@ -600,7 +600,7 @@ cv::Point2f LightFieldProcess::find_bead(const cv::Mat& image, float threshold_v
 		// Subsequent frames, find the bead closest to the current position
 		float bead_x = target.current.x;
 		float bead_y = target.current.y;
-		float minDistance = std::numeric_limits<float>::max();
+		float minDistance = (std::numeric_limits<float>::max)();
 		int minLabel = -1;
 		for (int label = 1; label < numLabels; label++) {
 			float dx = bead_x - static_cast<float>(centroids.at<double>(label, 0));
@@ -742,7 +742,7 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		);
 
 		const float prominence =
-			center - std::max(left_min, right_min);
+			center - (std::max)(left_min, right_min);
 
 		if (prominence < minimum_prominence) {
 			continue;

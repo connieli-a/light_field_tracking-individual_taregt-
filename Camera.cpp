@@ -40,7 +40,7 @@ BaslerCamera::BaslerCamera(const cv::Rect& roi) : captured_roi(roi) {
     if (IsWritable(balanceRatio)) balanceRatio->SetValue(1.0);
     if (IsWritable(balanceRatioSelector)) balanceRatioSelector->FromString("Blue");
     if (IsWritable(balanceRatio)) balanceRatio->SetValue(1.5);
-    camera_basler.StartGrabbing();
+    camera_basler.StartGrabbing(Pylon::GrabStrategy_LatestImageOnly);
 }
 
 BaslerCamera::~BaslerCamera() {

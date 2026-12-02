@@ -14,12 +14,12 @@ int main()
 	int Rmin = 4, Rmax = 12;
 	float tolerance = 4;
 	int patch_size = 18;
-	int x1 = 12, y1 = 12, x2 = 351, y2 = 351;
+	int x1 = 180, y1 = 96, x2 = 544, y2 = 460;
 	cv::Rect roi(x1, y1, x2 - x1, y2 - y1);
 
 	cv::Mat image_template, image, image_gray;
 	cv::Mat display;
-	fs::path image_template_Path = fs::path(PROJECT_DIR)/ "data/Image__2026-07-25__22-13-36.bmp";
+	fs::path image_template_Path = fs::path(PROJECT_DIR)/ "data/Image__2026-12-02__16-59-33.bmp";
 	fs::path image_Path = fs::path(PROJECT_DIR) / "data/Image__2026-07-25__22-10-43.bmp";
 	image_template = cv::imread(image_template_Path.string(), cv::IMREAD_GRAYSCALE);
 
@@ -28,16 +28,15 @@ int main()
 	if ( image_template.empty()) {
 		throw std::runtime_error("Failed to load images.");
 	}
-	cv::Mat cropped_template = image_template(roi);
 	if (image_template.type() != CV_8UC1) {
-		cv::cvtColor(cropped_template, image_gray, cv::COLOR_BGR2GRAY);
+		cv::cvtColor(image_template, image_gray, cv::COLOR_BGR2GRAY);
 	}
 	else {
-		image_gray = cropped_template.clone();//this way use the cloning, pay attention to the memory management.
+		image_gray = image_template.clone();//this way use the cloning, pay attention to the memory management.
 	}
-	cv::cvtColor(cropped_template, display, cv::COLOR_GRAY2BGR);
+	cv::cvtColor(image_template, display, cv::COLOR_GRAY2BGR);
 	vector<cv::Vec3f> circles;
-	cv::HoughCircles(image_gray, circles, cv::HOUGH_GRADIENT, 1.1, 14, 100, 20, Rmin, Rmax);
+	cv::HoughCircles(image_gray, circles, cv::HOUGH_GRADIENT, 1.1, 16, 100, 20, Rmin, Rmax);
 	/*cout << "circle's number: "<<circles.size() << endl;*/
 
 
@@ -59,6 +58,30 @@ int main()
 			throw std::runtime_error("No valid circles detected in the template image.");
 		}
 		extract_rows(circleList, tolerance);
+
+		//cv::Mat allDisplay = display.clone();
+		//for (auto& row: rows) {
+		//	cv::Mat rowDisplay = display.clone();
+		//	for (auto& circle : row) {
+		//		
+		//		cv::circle(rowDisplay, cv::Point(cvRound(circle.x), cvRound(circle.y)), circle.radius, cv::Scalar(0, 255, 0), 2); // 绿色圆
+		//		cv::circle(allDisplay, cv::Point(cvRound(circle.x), cvRound(circle.y)), circle.radius, cv::Scalar(0, 255, 0), 2); // 绿色圆
+		//	}
+		//	
+		//	cv::imshow(
+		//		"Detected Row " ,
+		//		rowDisplay
+		//	);
+		//	const int key = cv::waitKey(1000);
+		//	if (key== 27) {
+		//		break;
+		//	}
+		//}
+		//	cv::imshow("Detected Circles", allDisplay);
+		//	cv::waitKey(0);
+
+
+
 		int rowCount = rows.front().size();
 		for(auto& row: rows){
 			if(row.size() != rowCount){
@@ -67,23 +90,7 @@ int main()
 		}
 		prepare_data();
 		
-		//for (auto& row: rows) {
-		//	cv::Mat rowDisplay = display.clone();
-		//	for (auto& circle : row) {
-		//		cv::circle(display, cv::Point(cvRound(circle.x), cvRound(circle.y)), circle.radius, cv::Scalar(0, 255, 0), 2); // 绿色圆
-		//	}
-		//	/*cv::imshow(
-		//		"Detected Row " ,
-		//		rowDisplay
-		//	);*/
-		//	/*const int key = cv::waitKey(1000);
-		//	if (key== 27) {
-		//		break;
-		//	}*/
-		//}
-		//	cv::imshow("Detected Circles", display);
-		//	cv::waitKey(0);
-		// 
+		 
 		// 
 		//captured image
 		/*auto camera = std::make_unique<ImageCamera>(image_Path.string());
