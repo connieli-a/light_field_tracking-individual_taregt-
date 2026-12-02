@@ -1,0 +1,58 @@
+diff --git a/cuda/refocus.cu b/cuda/refocus.cu
+--- a/cuda/refocus.cu
++++ b/cuda/refocus.cu
+@@ -374,31 +374,43 @@ void LightFieldProcess::process(const cv::Mat& frame) {
+ void LightFieldProcess::generate_best_view(const float& z_best) {
+ 	dim3 block(16, 16);
+ 	dim3 grid_1((n_cols + 15) / 16, (n_rows + 15) / 16, 1);
+-	cudaMemcpyAsync(d_alpha_1, &z_best,
++	cudaError_t err = cudaMemcpyAsync(d_alpha_1, &z_best,
+ 		sizeof(float),
+ 		cudaMemcpyHostToDevice, m_stream);
++	if (err != cudaSuccess) {
++		printf("Copying refocus alpha failed: %s\n", cudaGetErrorString(err));
++		return;
++	}
+ 	shift_and_sum_kernel << <grid_1, block, 0, m_stream >> > (d_images, d_volume_1,
+ 		n_rows, n_cols, patchSize,
+ 		d_alpha_1, 1);
+-	cudaError_t err_shift_1 = cudaGetLastError();
+-	if (err_shift_1 != cudaSuccess) printf("shift_Kernel error: %s\n", cudaGetErrorString(err_shift_1));
+-	
++	err = cudaGetLastError();
++	if (err != cudaSuccess) {
++		printf("Launching refocus kernel failed: %s\n", cudaGetErrorString(err));
++		return;
++	}
++
++	cv::Mat volume_image(n_rows, n_cols, CV_32FC3);
++	err = cudaMemcpyAsync(volume_image.data, d_volume_1,
++		volume_image.total() * volume_image.elemSize(), cudaMemcpyDeviceToHost, m_stream);
++	if (err == cudaSuccess) {
++		err = cudaStreamSynchronize(m_stream);
++	}
++	if (err != cudaSuccess) {
++		printf("Reading refocused image failed: %s\n", cudaGetErrorString(err));
++		return;
++	}
+ 
+-	std::vector<float> h_volume1(n_rows * n_cols);
+-	cudaMemcpyAsync(h_volume1.data(), d_volume_1, h_volume1.size() * sizeof(float), cudaMemcpyDeviceToHost, m_stream);
+-	cudaDeviceSynchronize();
+-	cv::Mat volume_image(n_rows, n_cols, CV_32FC1, h_volume1.data());
+ 	cv::Mat volume_image_show;
+ 	cv::Mat volume_image_show_big;
+-	cv::normalize(volume_image, volume_image_show, 0, 255,
+-		cv::NORM_MINMAX, CV_8UC1);
++	volume_image.convertTo(volume_image_show, CV_8UC3, 255.0);
+ 	cv::resize(volume_image_show, volume_image_show_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
+ 	cv::putText(volume_image_show_big,
+ 		cv::format("z = %.3f ", z_best),
+ 		cv::Point(10, 25),
+ 		cv::FONT_HERSHEY_SIMPLEX,
+ 		0.6,
+-		cv::Scalar(255),
++		cv::Scalar(255, 255, 255),
+ 		1,
+ 		cv::LINE_AA);
+ 	cv::imshow("optimal image", volume_image_show_big);

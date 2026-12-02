@@ -27,6 +27,7 @@ private:
 	bool search_xy(const cv::Mat& central_image, TargetState& target);
 	std::vector<focusPeak> check_peak(const std::vector<float>& scores, const std::vector<float>& alpha_range);
 	bool get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target);
+	void generate_best_view(const float& z_best);
 
 	cv::cuda::GpuMat d_img;
 	cudaStream_t m_stream;

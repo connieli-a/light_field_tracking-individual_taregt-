@@ -24,8 +24,8 @@ LightFieldProcess::LightFieldProcess(const int patchSize_, const int image_rows_
 	cudaMalloc(&d_volume, num_depth_plane * n_rows * n_cols * sizeof(Vec3f));
 	cudaMalloc(&d_alpha, sizeof(float) * num_depth_plane);
 	cudaMalloc(&d_brenner_scores, sizeof(float) * num_depth_plane);
-	//cudaMalloc(&d_volume_1, n_rows * n_cols * sizeof(Vec3f));
-	//cudaMalloc(&d_alpha_1, sizeof(float));
+	cudaMalloc(&d_volume_1, n_rows * n_cols * sizeof(Vec3f));
+	cudaMalloc(&d_alpha_1, sizeof(float));
 	cudaMalloc(&d_central_SAI, sizeof(Vec3f) * n_rows * n_cols);
 	size_t width_bytes = image_cols * sizeof(uchar3);
 	cudaMallocPitch(&d_image, &d_image_step, width_bytes, image_rows);
@@ -53,8 +53,8 @@ LightFieldProcess::~LightFieldProcess() {
 	cudaFree(d_volume);
 	cudaFree(d_alpha);
 	cudaFree(d_brenner_scores);
-	//cudaFree(d_volume_1);
-	//cudaFree(d_alpha_1);
+	cudaFree(d_volume_1);
+	cudaFree(d_alpha_1);
 	cudaFree(d_central_SAI);
 	cudaFree(d_image);//original frame
 	cudaStreamDestroy(m_stream);
@@ -358,19 +358,60 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 	 }
 	 if (get_zposition(brenner_scores, alpha_range, target)) {
 		//control the stage to target.current(x,y,z) position
+		 
+
+		 generate_best_view(target.current.z_alpha);
 	 };
 
 	
 	
-
-	
-	
-	
-	
-	
-	
-	
 	return;
+}
+
+void LightFieldProcess::generate_best_view(const float& z_best) {
+	dim3 block(16, 16);
+	dim3 grid_1((n_cols + 15) / 16, (n_rows + 15) / 16, 1);
+	cudaError_t err = cudaMemcpyAsync(d_alpha_1, &z_best,
+		sizeof(float),
+		cudaMemcpyHostToDevice, m_stream);
+	if (err != cudaSuccess) {
+		printf("Copying refocus alpha failed: %s\n", cudaGetErrorString(err));
+		return;
+	}
+	shift_and_sum_kernel << <grid_1, block, 0, m_stream >> > (d_images, d_volume_1,
+		n_rows, n_cols, patchSize,
+		d_alpha_1, 1);
+	err = cudaGetLastError();
+	if (err != cudaSuccess) {
+		printf("Launching refocus kernel failed: %s\n", cudaGetErrorString(err));
+		return;
+	}
+
+	cv::Mat volume_image(n_rows, n_cols, CV_32FC3);
+	err = cudaMemcpyAsync(volume_image.data, d_volume_1,
+		volume_image.total() * volume_image.elemSize(), cudaMemcpyDeviceToHost, m_stream);
+	if (err == cudaSuccess) {
+		err = cudaStreamSynchronize(m_stream);
+	}
+	if (err != cudaSuccess) {
+		printf("Reading refocused image failed: %s\n", cudaGetErrorString(err));
+		return;
+	}
+
+	cv::Mat volume_image_show;
+	cv::Mat volume_image_show_big;
+	volume_image.convertTo(volume_image_show, CV_8UC3, 255.0);
+	cv::resize(volume_image_show, volume_image_show_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
+	cv::putText(volume_image_show_big,
+		cv::format("z = %.3f ", z_best),
+		cv::Point(10, 25),
+		cv::FONT_HERSHEY_SIMPLEX,
+		0.6,
+		cv::Scalar(255, 255, 255),
+		1,
+		cv::LINE_AA);
+	cv::imshow("optimal image", volume_image_show_big);
+
 }
 void LightFieldProcess::cuda_preprocess(const cv::Mat& image_mla) {
 	
