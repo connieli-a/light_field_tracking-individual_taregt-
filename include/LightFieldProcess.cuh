@@ -23,11 +23,12 @@ public:
 	void process(const cv::Mat& frame);
 private:
 	void cuda_preprocess(const cv::Mat& image_mla);
-	cv::Point2f find_bead(const cv::Mat& image, float threshold_value, const TargetState& target, const float& maxDistance, bool useHistory);
-	bool search_xy(const cv::Mat& central_image, TargetState& target);
+	std::vector<TargetState> targets;
+	int nextTargetId = 1;
+	void search_xy(const cv::Mat& image);
 	std::vector<focusPeak> check_peak(const std::vector<float>& scores, const std::vector<float>& alpha_range);
 	bool get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target);
-	void generate_best_view(const float& z_best);
+	void generate_best_view(TargetState& target);
 
 	cv::cuda::GpuMat d_img;
 	cudaStream_t m_stream;

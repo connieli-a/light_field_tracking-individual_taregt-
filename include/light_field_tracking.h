@@ -1,4 +1,4 @@
-﻿// light_field_tracking.h: 标准系统包含文件的包含文件
+// light_field_tracking.h: 标准系统包含文件的包含文件
 // 或项目特定的包含文件。
 
 #pragma once
@@ -50,6 +50,7 @@ struct Position3D
 
 struct TargetState
 {
+	int id = 0;
 	Position3D current;
 	Position3D previous;
 
@@ -57,6 +58,7 @@ struct TargetState
 	bool hasZPosition = false; //whether the current z position is valid
 	bool hasZhistory = false; //whether the previous z position is valid
 	int missedFrames = 0; //number of missed frames in xy plane
+	bool windowsCreate = false;
 };
 
 struct ROI
@@ -67,7 +69,7 @@ struct ROI
 	int height;
 };
 struct focusPeak {
-	int index;
+	
 	float alpha;
 	float score;
 };
@@ -84,7 +86,7 @@ extern int n_cols;
 extern std::vector<CircleInf> rows_flat;
 extern std::vector<int> rows_offsets;
 extern int total_circles;
-extern TargetState target;
+
 extern ROI focus_roi;
 extern const int m;
 

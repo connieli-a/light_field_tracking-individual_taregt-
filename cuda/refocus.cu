@@ -1,4 +1,4 @@
-﻿#include "LightFieldProcess.cuh"
+#include "LightFieldProcess.cuh"
 #include "light_field_tracking.h"
 #include <cmath>
 #include <limits>
@@ -291,19 +291,22 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 	
 	 cudaStreamSynchronize(m_stream);
 	 cv::Mat central_image_mat(n_rows, n_cols, CV_32FC3, central_image.data());
-	 if(!search_xy(central_image_mat, target)){
-		 std::cout << "Target not found." << std::endl;
-		 return;
-	 }
-
+	 search_xy(central_image_mat);
 	 cv::Mat certral_image_mat_big;
 	 cv::resize(central_image_mat, certral_image_mat_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
 
-	 cv::Point2f bead_position(cvRound(target.current.x * 10), cvRound(target.current.y * 10));
+	 bool visible = false;
+	 for (const auto& target : targets) {
+	     if (!target.isValue) continue;
+	     visible = true;
+	     cv::Point2f bead_position(cvRound(target.current.x * 10), cvRound(target.current.y * 10));
 	 cv::drawMarker(certral_image_mat_big, bead_position, cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
+	 cv::putText(certral_image_mat_big, std::to_string(target.id), bead_position + cv::Point2f(4,-4), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(0,1,1));
+	 }
 	 cv::imshow("Central Subaperture Image", certral_image_mat_big);
 	 
 
+	 if (!visible) return;
 	 dim3 block(16, 16);
 	 dim3 grid((n_cols + 15) / 16, (n_rows + 15) / 16, num_depth_plane);
 
@@ -320,57 +323,62 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 		 cudaMemcpyAsync(volume_image[d].data, d_volume + d * n_rows * n_cols, n_rows * n_cols * sizeof(Vec3f), cudaMemcpyDeviceToHost, m_stream);
 	}
 	 
-	 focus_roi.x = cvRound(target.current.x) - focus_roi.width / 2;
-	 focus_roi.y = cvRound(target.current.y) - focus_roi.height / 2;
+	 for (auto& target : targets) {
+	     if (!target.isValue) continue;
+		 focus_roi.x = cvRound(target.current.x) - focus_roi.width / 2;
+		 focus_roi.y = cvRound(target.current.y) - focus_roi.height / 2;
 
-	 if (focus_roi.x < 0) focus_roi.x = 0;
-	 else if (focus_roi.x + focus_roi.width > n_cols) focus_roi.x = n_cols - focus_roi.width;
-	 if (focus_roi.y < 0) focus_roi.y = 0;
-	 else if (focus_roi.y + focus_roi.height > n_rows) focus_roi.y = n_rows - focus_roi.height;
-	 CV_Assert(n_cols >= focus_roi.width && n_rows >= focus_roi.height);
+		 if (focus_roi.x < 0) focus_roi.x = 0;
+		 else if (focus_roi.x + focus_roi.width > n_cols) focus_roi.x = n_cols - focus_roi.width;
+		 if (focus_roi.y < 0) focus_roi.y = 0;
+		 else if (focus_roi.y + focus_roi.height > n_rows) focus_roi.y = n_rows - focus_roi.height;
+		 CV_Assert(n_cols >= focus_roi.width && n_rows >= focus_roi.height);
 
-	 dim3 block_brenner(16, 16);
-	 dim3 grid_brenner((focus_roi.width + 15) / 16, (focus_roi.height + 15) / 16, num_depth_plane);
-	 cudaMemsetAsync(d_brenner_scores, 0, num_depth_plane * sizeof(float), m_stream);//
-	 brenner_kernel<<<grid_brenner, block_brenner, 0, m_stream >>> (d_volume, d_brenner_scores, m, n_rows, n_cols, num_depth_plane, focus_roi.x, focus_roi.y, focus_roi.width, focus_roi.height);
-	 cudaError_t err_brenner = cudaGetLastError();
-	 if (err_brenner != cudaSuccess) printf("brenner_Kernel error: %s\n", cudaGetErrorString(err_brenner));
+		 dim3 block_brenner(16, 16);
+		 dim3 grid_brenner((focus_roi.width + 15) / 16, (focus_roi.height + 15) / 16, num_depth_plane);
+		 cudaMemsetAsync(d_brenner_scores, 0, num_depth_plane * sizeof(float), m_stream);//
+		 brenner_kernel<<<grid_brenner, block_brenner, 0, m_stream >>> (d_volume, d_brenner_scores, m, n_rows, n_cols, num_depth_plane, focus_roi.x, focus_roi.y, focus_roi.width, focus_roi.height);
+		 cudaError_t err_brenner = cudaGetLastError();
+		 if (err_brenner != cudaSuccess) printf("brenner_Kernel error: %s\n", cudaGetErrorString(err_brenner));
 
 
 
-	// std::vector<cv::Mat> volume_image_show(num_depth_plane);
-	// std::vector<cv::Mat> volume_image_show_big(num_depth_plane);
-	// for (int i = 0; i < num_depth_plane; i++) {
-	//	 volume_image_show[i].convertTo(volume_image_show_big, CV_8UC3, 255.0);
-	//	 cv::resize(volume_image[i], volume_image_show[i], cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
-	//	 cv::rectangle(volume_image_show[i], cv::Rect(focus_roi.x * 10, focus_roi.y * 10, focus_roi.width * 10, focus_roi.height * 10), cv::Scalar(0, 0, 255), 2);
-	//	 cv::imshow("vloume_images_show", volume_image_show[i]);
-	//	 cv::waitKey(1000);
-	//}
-	//
+		// std::vector<cv::Mat> volume_image_show(num_depth_plane);
+		// std::vector<cv::Mat> volume_image_show_big(num_depth_plane);
+		// for (int i = 0; i < num_depth_plane; i++) {
+		//	 volume_image_show[i].convertTo(volume_image_show_big, CV_8UC3, 255.0);
+		//	 cv::resize(volume_image[i], volume_image_show[i], cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
+		//	 cv::rectangle(volume_image_show[i], cv::Rect(focus_roi.x * 10, focus_roi.y * 10, focus_roi.width * 10, focus_roi.height * 10), cv::Scalar(0, 0, 255), 2);
+		//	 cv::imshow("vloume_images_show", volume_image_show[i]);
+		//	 cv::waitKey(1000);
+		//}
+		//
 	
-	 std::vector<float> brenner_scores(num_depth_plane);
-	 cudaMemcpyAsync(brenner_scores.data(), d_brenner_scores, num_depth_plane * sizeof(float), cudaMemcpyDeviceToHost, m_stream);
-	 cudaStreamSynchronize(m_stream);
+		 std::vector<float> brenner_scores(num_depth_plane);
+		 cudaMemcpyAsync(brenner_scores.data(), d_brenner_scores, num_depth_plane * sizeof(float), cudaMemcpyDeviceToHost, m_stream);
+		 cudaStreamSynchronize(m_stream);
 
-	 for(int i = 0; i < num_depth_plane; i++){
-		 std::cout << "Depth plane " << i << " Brenner score: " << brenner_scores[i] << std::endl;
-	 }
-	 if (get_zposition(brenner_scores, alpha_range, target)) {
-		//control the stage to target.current(x,y,z) position
+		 std::cout << "target ID" << target.id << std::endl;
+		 for(int i = 0; i < num_depth_plane; i++){
+			 std::cout << "Depth plane " << i << " Brenner score: " << brenner_scores[i] << std::endl;
+		 }
+		 if (get_zposition(brenner_scores, alpha_range, target)) {
+			//control the stage to target.current(x,y,z) position
 		 
 
-		 generate_best_view(target.current.z_alpha);
-	 };
+			 generate_best_view(target);
+		 };
 
 	
 	
-	return;
+	}
+	 return;
 }
 
-void LightFieldProcess::generate_best_view(const float& z_best) {
+void LightFieldProcess::generate_best_view(TargetState& target) {
 	dim3 block(16, 16);
 	dim3 grid_1((n_cols + 15) / 16, (n_rows + 15) / 16, 1);
+	float z_best = target.current.z_alpha;
 	cudaError_t err = cudaMemcpyAsync(d_alpha_1, &z_best,
 		sizeof(float),
 		cudaMemcpyHostToDevice, m_stream);
@@ -403,14 +411,22 @@ void LightFieldProcess::generate_best_view(const float& z_best) {
 	volume_image.convertTo(volume_image_show, CV_8UC3, 255.0);
 	cv::resize(volume_image_show, volume_image_show_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
 	cv::putText(volume_image_show_big,
-		cv::format("z = %.3f ", z_best),
-		cv::Point(10, 25),
+		cv::format("id:%.d ",target.id),
+		cv::Point(10, 140),
 		cv::FONT_HERSHEY_SIMPLEX,
 		0.6,
 		cv::Scalar(255, 255, 255),
 		1,
 		cv::LINE_AA);
-	cv::imshow("optimal image", volume_image_show_big);
+	cv::putText(volume_image_show_big, cv::format("x = %.3f", target.current.x), cv::Point(10, 160),cv::FONT_HERSHEY_SIMPLEX,0.6,cv::Scalar(255, 255, 255),1,cv::LINE_AA);
+	cv::putText(volume_image_show_big, cv::format("y = %.3f", target.current.y), cv::Point(10, 180), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+	cv::putText(volume_image_show_big, cv::format("z = %.3f", z_best), cv::Point(10, 200), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+	cv::drawMarker(volume_image_show_big, cv::Point2f(cvRound(target.current.x * 10), cvRound(target.current.y * 10)), cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
+	cv::putText(volume_image_show_big, std::to_string(target.id), cv::Point2f(cvRound(target.current.x * 10), cvRound(target.current.y * 10)) + cv::Point2f(4, -4), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(0, 255, 255));
+	const std::string windowName = "Optimal image - ID " + std::to_string(target.id);
+	cv::imshow(windowName, volume_image_show_big);
+	target.windowsCreate = true;
+
 
 }
 void LightFieldProcess::cuda_preprocess(const cv::Mat& image_mla) {
@@ -450,178 +466,73 @@ void LightFieldProcess::cuda_preprocess(const cv::Mat& image_mla) {
 	if (err_copy != cudaSuccess) printf("copy_Kernel error: %s\n", cudaGetErrorString(err_copy));
 }
 
-bool LightFieldProcess::search_xy(const cv::Mat& central_image, TargetState& target) {
-	constexpr int maxMissedFrames = 3;
-	const float threshold_value = 100.0f / 255.0f;
-	const float maxDistance = 3.0f;
+void LightFieldProcess::search_xy(const cv::Mat& image) {
+    cv::Mat green, labels, stats, centers;
+    cv::extractChannel(image, green, 1);
+    int count = cv::connectedComponentsWithStats(green > (100.0f / 255.0f), labels, stats, centers);
+    std::vector<cv::Point2f> points;
+    for (int label = 1; label < count; ++label)
+        points.emplace_back(centers.at<double>(label, 0), centers.at<double>(label, 1));
 
-	// 必须先判断，再重置当前帧的有效标志
-	const bool useHistory =
-		target.isValue ||
-		(target.missedFrames > 0 &&
-			target.missedFrames < maxMissedFrames);
-
-	target.isValue = false;
-	target.hasZPosition = false;
-
-	// 全局重捕获可能换了目标，不能沿用旧目标的 Z 历史
-	if (!useHistory) {
-		target.hasZhistory = false;
-	}
-
-	cv::Point2f bead(-1.0f, -1.0f);
-
-	if (!central_image.empty()) {
-		bead = find_bead(
-			central_image, threshold_value,
-			target, maxDistance, useHistory);
-	}
-
-	if (bead.x < 0.0f || bead.y < 0.0f|| bead.x > central_image.cols || bead.y > central_image.rows) {
-		if (useHistory) {
-			++target.missedFrames;
-
-			if (target.missedFrames >= maxMissedFrames) {
-				target.hasZhistory = false;
-			}
+    struct Match {
+		float distanceSquared;
+		size_t track, point; 
+	};
+    std::vector<Match> candidates;
+	//取每一个target和points中进行匹配 计算distance
+    for (size_t i = 0; i < targets.size(); ++i) {
+        auto& track = targets[i];
+        track.isValue = false;
+        track.hasZPosition = false;
+        cv::Point2f last(track.current.x, track.current.y);
+        for (size_t j = 0; j < points.size(); ++j) {
+            auto delta = points[j] - last;
+            float distanceSquared = delta.dot(delta);
+            if (distanceSquared <= 16.0f)
+                candidates.push_back({distanceSquared, i, j});
+        }
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [](const Match& a, const Match& b) {
+        return a.distanceSquared < b.distanceSquared;
+    });
+	//candidate匹配成功之后 就写进targets
+    std::vector<bool> assigned(points.size(), false);
+    for (const auto& m : candidates) {
+        auto& track = targets[m.track];
+        if (track.isValue || assigned[m.point]) continue;
+        track.previous = track.current;
+        track.current.x = points[m.point].x;
+        track.current.y = points[m.point].y;
+        track.isValue = true;
+        track.missedFrames = 0;
+        assigned[m.point] = true;
+    }
+	//target在新的帧中识别不出来后 增加missedFrames
+    for (auto& track : targets)
+        if (!track.isValue) ++track.missedFrames;
+	for (auto& track : targets) {
+		if (track.missedFrames >= 10 && track.windowsCreate) {
+			const std::string windowName =
+				"Optimal image - ID " + std::to_string(track.id);
+			cv::destroyWindow(windowName);
 		}
-		else {
-			// 全局搜索失败，不产生有效位置历史
-			target.missedFrames = 0;
-		}
-
-		return false;
 	}
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [](const TargetState& track) {
+        return track.missedFrames >= 10;
+    }), targets.end());
 
-	if (useHistory) {
-		target.previous = target.current;
-	}
-
-	target.current.x = bead.x;
-	target.current.y = bead.y;
-	target.isValue = true;
-	target.missedFrames = 0;
-
-	return true;
-	
-	//target.hasZPosition = false;//reset the z position for each frame
-
-	//if (central_image.empty()) {
-	//	target.isValue = false;
-	//	target.hasZhistory = false;
-	//	target.hasZPosition = false;
-	//	return false;
-	//}
-	//
-	//cv::Point2f bead;
-	//float threshold_value = 100.0f /255.0f;
-	//float maxDistance = 3.0f;
-	//if (!target.isValue) {
-	//	//first frame->find the brightest bead
-	//	bead = find_bead(central_image, threshold_value, target, maxDistance);
-	//	if (bead.x < 0.0f || bead.y < 0.0f)
-	//	{
-	//		target.isValue = false;
-	//		target.missedFrames++;
-	//		target.hasZhistory = false;
-	//		target.hasZPosition = false;
-	//		return false;
-	//	}
-	//	target.current.x = bead.x;
-	//	target.current.y = bead.y;
-	//	target.missedFrames = 0;
-	//	target.isValue = true;
-	//}
-	//else {
-	//	//give the current value to previous and find the (x,y) near to the previous position
-	//	target.previous = target.current;
-	//	bead = find_bead(central_image, threshold_value, target, maxDistance);
-	//	if (bead.x < 0.0f || bead.y < 0.0f)
-	//	{
-	//		target.isValue = false;
-	//		target.missedFrames++;
-	//		target.hasZhistory = false;
-	//		target.hasZPosition = false;
-	//		return false;
-	//	}
-	//	target.current.x = bead.x;
-	//	target.current.y = bead.y;
-	//	target.missedFrames = 0;
-	//	target.isValue = true;
-	//}
-	//
-	//return true;
+	//剩余检测出来的点 设置为新的点加入targets
+    for (size_t j = 0; j < points.size(); ++j) {
+        if (assigned[j]) continue;
+        TargetState track{};
+        track.id = nextTargetId++;
+        track.current.x = points[j].x;
+        track.current.y = points[j].y;
+        track.isValue = true;
+        targets.push_back(track);
+    }
+	std::cout << "target's number" << targets.size() << std::endl;
 }
-
-cv::Point2f LightFieldProcess::find_bead(const cv::Mat& image, float threshold_value, const TargetState& target, const float& maxDistance, bool useHistory) {
-	CV_Assert(image.type() == CV_32FC3);
-	cv::Mat green;
-	cv::extractChannel(image, green, 1);
-	
-	cv::Mat mask;
-	cv::compare(green, threshold_value, mask, cv::CMP_GT);
-
-	cv::Mat labels;
-	cv::Mat stats;
-	cv::Mat centroids;
-	
-	int numLabels = cv::connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S);
-	if (numLabels <= 1) {
-		return cv::Point2f(-1.0f, -1.0f);
-	}
-	/*cv::imshow("Mask", mask);
-	cv::waitKey(0);*/
-	if (!useHistory) {
-		// First frame or lost the target, find the brightest bead
-		int brightestLabel = -1;
-		float maxIntensity = -1.0f;
-
-		for (int label = 1; label < numLabels; label++) {
-			float sumIntensity = 0.0f;
-			for (int y = 0; y < green.rows; y++) {
-				for (int x = 0; x < green.cols; x++) {
-					if (labels.at<int>(y, x) == label) {
-						sumIntensity += green.at<float>(y, x);
-					}
-				}
-			}
-			if (sumIntensity > maxIntensity) {
-				maxIntensity = sumIntensity;
-				brightestLabel = label;
-			}
-		}
-
-		float centerX = static_cast<float>(centroids.at<double>(brightestLabel, 0));
-		float centerY = static_cast<float>(centroids.at<double>(brightestLabel, 1));
-
-		return cv::Point2f(centerX, centerY);
-	}
-	else {
-		// Subsequent frames, find the bead closest to the current position
-		float bead_x = target.current.x;
-		float bead_y = target.current.y;
-		float minDistance = (std::numeric_limits<float>::max)();
-		int minLabel = -1;
-		for (int label = 1; label < numLabels; label++) {
-			float dx = bead_x - static_cast<float>(centroids.at<double>(label, 0));
-			float dy = bead_y - static_cast<float>(centroids.at<double>(label, 1));
-			float sumDistance = dx * dx + dy * dy;
-			if (sumDistance < minDistance) {
-				minDistance = sumDistance;
-				minLabel = label;
-			}
-		}
-		if (minDistance > maxDistance * maxDistance) {
-			return cv::Point2f(-1.0f, -1.0f);
-		}
-		float centerX = static_cast<float>(centroids.at<double>(minLabel, 0));
-		float centerY = static_cast<float>(centroids.at<double>(minLabel, 1));
-
-		return cv::Point2f(centerX, centerY);
-
-	}
-}
-
 bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target) {
 	target.hasZPosition = false;
 	std::vector<focusPeak> peaks = check_peak(scores, alpha_range);
@@ -632,7 +543,7 @@ bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const st
 	std::sort(peaks.begin(), peaks.end(), [](const focusPeak& a, const focusPeak& b) {
 		return a.score > b.score;
 		});
-	if(peaks.size() > 3) {
+	/*if(peaks.size() > 3) {
 		peaks.resize(3);
 	}
 	std::sort(
@@ -641,17 +552,20 @@ bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const st
 		[](const focusPeak& a, const focusPeak& b) {
 			return a.alpha < b.alpha;
 		}
-	);
+	);*/
 	float selected_z;
+	float selected_z_score;
 	if (peaks.size() == 1) {
 		// only one peak, and set it as the current Z position
 		selected_z = peaks[0].alpha;
+		selected_z_score = peaks[0].score;
 	}
 	else {
 		// have two or three peaks
 		if(!target.hasZhistory) {
 			// if no previous Z position, choose the first peak
 			selected_z = peaks.front().alpha;
+			selected_z_score = peaks.front().score;
 		}
 		else {
 			// have many peaks, and choose the one closest to the previous Z position
@@ -666,6 +580,7 @@ bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const st
 				}
 			);
 			selected_z = nearest_peak->alpha;
+			selected_z_score = nearest_peak->score;
 		}
 	}
 	if (target.hasZhistory) {
@@ -676,6 +591,7 @@ bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const st
 	target.hasZPosition = true;
 	target.hasZhistory = true;
 
+	std::cout << "z_best" << selected_z << "score:" << selected_z_score << std::endl;
 	return true;
 }
 
@@ -723,10 +639,12 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		const float right = smooth_scores[i + 1];
 
 		if (!(center > left && center >= right)) {
+			std::cout << "cannot find the center value once time" << std::endl;
 			continue;
 		}
 
 		if (center < minimum_height) {
+			std::cout << "The peak value is lower than minimum height" << std::endl;
 			continue;
 		}
 
@@ -745,6 +663,7 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 			center - (std::max)(left_min, right_min);
 
 		if (prominence < minimum_prominence) {
+			std::cout << "peak value is lower than minimum prominence" << std::endl;
 			continue;
 		}
 
@@ -805,11 +724,11 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		}
 
 		peaks.push_back({
-			i,
+			
 			static_cast<float>(fitted_alpha),
 			static_cast<float>(fitted_score)
 			});
 	}
-	
+	std::cout << "peaks's number" << peaks.size() << std::endl;
 	return peaks;
 }
