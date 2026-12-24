@@ -3,13 +3,14 @@
 
 #include "light_field_tracking.h"
 #include "gpu_test.cuh"
-
+#include <fstream>
 
 using namespace std;
 namespace fs = std::filesystem;
 
 int main()
 {
+
 	//preprocess the image and detect circles in the template image
 	int Rmin = 4, Rmax = 12;
 	float tolerance = 4;

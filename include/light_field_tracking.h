@@ -46,6 +46,7 @@ struct Position3D
 	float x = 0.0f;
 	float y = 0.0f;
 	float z_alpha = 0.0f;
+	float z_um = 0.0f;
 };
 
 struct TargetState
@@ -58,7 +59,7 @@ struct TargetState
 	bool hasZPosition = false; //whether the current z position is valid
 	bool hasZhistory = false; //whether the previous z position is valid
 	int missedFrames = 0; //number of missed frames in xy plane
-	bool windowsCreate = false;
+	bool windowsCreate = false; //查看是否给目标创建窗口
 };
 
 struct ROI
@@ -72,6 +73,7 @@ struct focusPeak {
 	
 	float alpha;
 	float score;
+
 };
 
 //function declaration

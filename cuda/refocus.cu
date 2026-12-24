@@ -3,16 +3,38 @@
 #include <cmath>
 #include <limits>
 #include <algorithm>
+#include <fstream>
+
+static constexpr bool verbose_peak_log = false;
 
 LightFieldProcess::LightFieldProcess(const int patchSize_, const int image_rows_, const int image_cols_): patchSize(patchSize_), image_rows(image_rows_), image_cols(image_cols_) {
-	if (num_depth_plane == 1)
+	if (!csv) throw std::runtime_error("Cannot open signal.csv");
+
+	
+	alpha_range.clear();
+
+	alpha_range = {
+	0.980f,
+	0.990f,
+	1.000f,
+	1.010f,
+	1.020f
+	};
+
+	num_depth_plane = static_cast<int>(alpha_range.size());
+    csv << "frame_id,target_id,x_px,y_px,peak_count,z_alpha,distance_um_linear,brenner_peak,peak_above_bg,fraction_3x3";
+    for (int i = 0; i < num_depth_plane; ++i) csv << ",score_" << i;
+    csv << '\n';
+    csv.precision(9);
+	/*if (num_depth_plane == 1)
 		alpha_range.push_back(1.0);
 	else {
 		for (int i = 0; i < num_depth_plane; ++i)
 		{
 			alpha_range.push_back(start + step * i);
 		}
-	}
+
+	}*/
 
 
 	// GPU memory allocation
@@ -180,7 +202,8 @@ __global__ void shift_and_sum_kernel(const Vec3f* d_images,  // [patch_area][n_r
 		factor = -1;
 	else
 		factor = 1 - 1 / alpha;
-	float radius = mid_idx * 0.75f;
+	/*float radius = mid_idx * 0.75f;*/
+	float radius = mid_idx * 1.0f;//try to use the different aperture diameter due to the small ROI
 	int count = 0;
 	for (int idx = 0; idx < patch_area; idx++) {
 
@@ -262,9 +285,48 @@ __global__ void brenner_kernel(const Vec3f* d_volume, float* d_brenner_scores, i
 	atomicAdd(&d_brenner_scores[z], brenner_val);
 
 }
+
+
+__global__ void brenner_kernel_full(const Vec3f* d_volume, float* d_brenner_scores, int m, int n_rows, int n_cols, const int num_depth_plane) {
+	int u = blockIdx.y * blockDim.y + threadIdx.y;
+	int v = blockIdx.x * blockDim.x + threadIdx.x;
+	int z = blockIdx.z;  // 当前深度平面
+
+	if (u >= n_rows || v >= n_cols || z >= num_depth_plane) return;
+	float brenner_val = 0.0f;
+	int idx = z * n_rows * n_cols + u * n_cols + v;
+	Vec3f color = d_volume[idx];
+	float center = (color.x * 0.114f + color.y * 0.587f + color.z * 0.299f) * 255.0f;
+
+	
+	if (u + m < n_rows) {
+		Vec3f down_color = d_volume[z * n_rows * n_cols + (u + m) * n_cols + v];
+		float down = (down_color.x * 0.114f + down_color.y * 0.587f + down_color.z * 0.299f) * 255.0f;
+		brenner_val += (center - down) * (center - down);
+	}
+	if (u - m >= 0) {
+		Vec3f up_color = d_volume[z * n_rows * n_cols + (u - m) * n_cols + v];
+		float up = (up_color.x * 0.114f + up_color.y * 0.587f + up_color.z * 0.299f) * 255.0f;
+		brenner_val += (center - up) * (center - up);
+	}
+	if (v + m < n_cols) {
+		Vec3f right_color = d_volume[z * n_rows * n_cols + u * n_cols + (v + m)];
+		float right = (right_color.x * 0.114f + right_color.y * 0.587f + right_color.z * 0.299f) * 255.0f;
+		brenner_val += (center - right) * (center - right);
+	}
+	if (v - m >= 0) {
+		Vec3f left_color = d_volume[z * n_rows * n_cols + u * n_cols + (v - m)];
+		float left = (left_color.x * 0.114f + left_color.y * 0.587f + left_color.z * 0.299f) * 255.0f;
+		brenner_val += (center - left) * (center - left);
+	}
+	
+	atomicAdd(&d_brenner_scores[z], brenner_val);
+
+}
 void LightFieldProcess::process(const cv::Mat& frame) {
 	
-	 //  配置 kernel ?度并 launch
+	++frameId;
+	//  配置 kernel ?度并 launch
 	int threads = 256;
 	int total_threads = n_rows * n_cols * patch_area;
 	int transform_blocks = (total_threads + threads - 1) / threads;
@@ -297,8 +359,16 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 
 	 bool visible = false;
 	 for (const auto& target : targets) {
-	     if (!target.isValue) continue;
-	     visible = true;
+	     if (!target.isValue) {
+             if (target.windowsCreate && target.missedFrames == 1) {
+                 cv::Mat lost(100, 300, CV_8UC3, cv::Scalar::all(0));
+                 cv::putText(lost, "Target lost - distance NA", {8, 48},
+                             cv::FONT_HERSHEY_SIMPLEX, .55, cv::Scalar::all(255));
+                 cv::imshow("Optimal image - ID " + std::to_string(target.id), lost);
+             }
+             continue;
+         }
+         visible = true;
 	     cv::Point2f bead_position(cvRound(target.current.x * 10), cvRound(target.current.y * 10));
 	 cv::drawMarker(certral_image_mat_big, bead_position, cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
 	 cv::putText(certral_image_mat_big, std::to_string(target.id), bead_position + cv::Point2f(4,-4), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(0,1,1));
@@ -317,82 +387,103 @@ void LightFieldProcess::process(const cv::Mat& frame) {
 	 if (err_shift != cudaSuccess) printf("shift_Kernel error: %s\n", cudaGetErrorString(err_shift));
 	
 
-	 std::vector<cv::Mat> volume_image(num_depth_plane);
-	 for (int d = 0; d < num_depth_plane; d++) {
-		 volume_image[d] = cv::Mat(n_rows, n_cols, CV_32FC3);
-		 cudaMemcpyAsync(volume_image[d].data, d_volume + d * n_rows * n_cols, n_rows * n_cols * sizeof(Vec3f), cudaMemcpyDeviceToHost, m_stream);
-	}
-	 
 	 for (auto& target : targets) {
-	     if (!target.isValue) continue;
-		 focus_roi.x = cvRound(target.current.x) - focus_roi.width / 2;
-		 focus_roi.y = cvRound(target.current.y) - focus_roi.height / 2;
+          if (!target.isValue) continue;
+          const int roi_width = focus_roi.width;
+          const int roi_height = focus_roi.height;
+          CV_Assert(roi_width >= 3 && roi_height >= 3 && roi_width <= n_cols && roi_height <= n_rows);
+          const int roi_x = std::clamp(cvRound(target.current.x - (roi_width - 1) * 0.5f), 0, n_cols - roi_width);
+          const int roi_y = std::clamp(cvRound(target.current.y - (roi_height - 1) * 0.5f), 0, n_rows - roi_height);
+          cudaMemsetAsync(d_brenner_scores, 0, num_depth_plane * sizeof(float), m_stream);
 
-		 if (focus_roi.x < 0) focus_roi.x = 0;
-		 else if (focus_roi.x + focus_roi.width > n_cols) focus_roi.x = n_cols - focus_roi.width;
-		 if (focus_roi.y < 0) focus_roi.y = 0;
-		 else if (focus_roi.y + focus_roi.height > n_rows) focus_roi.y = n_rows - focus_roi.height;
-		 CV_Assert(n_cols >= focus_roi.width && n_rows >= focus_roi.height);
+          dim3 block_brenner(16, 16);
 
-		 dim3 block_brenner(16, 16);
-		 dim3 grid_brenner((focus_roi.width + 15) / 16, (focus_roi.height + 15) / 16, num_depth_plane);
-		 cudaMemsetAsync(d_brenner_scores, 0, num_depth_plane * sizeof(float), m_stream);//
-		 brenner_kernel<<<grid_brenner, block_brenner, 0, m_stream >>> (d_volume, d_brenner_scores, m, n_rows, n_cols, num_depth_plane, focus_roi.x, focus_roi.y, focus_roi.width, focus_roi.height);
-		 cudaError_t err_brenner = cudaGetLastError();
-		 if (err_brenner != cudaSuccess) printf("brenner_Kernel error: %s\n", cudaGetErrorString(err_brenner));
+		  dim3 grid_brenner(
+			  (roi_width + 15) / 16,
+			  (roi_height + 15) / 16,
+			  num_depth_plane
+		  );
 
+		  brenner_kernel <<<grid_brenner,
+			  block_brenner,
+			  0, m_stream >> > (
+				  d_volume,
+				  d_brenner_scores,
+				  m,
+				  n_rows,
+				  n_cols,
+				  num_depth_plane,
+				  roi_x,
+				  roi_y,
+				  roi_width,
+				  roi_height
+				  );
+		  std::vector<float> brenner_scores(num_depth_plane);
+		  cudaMemcpyAsync(brenner_scores.data(), d_brenner_scores, num_depth_plane * sizeof(float), cudaMemcpyDeviceToHost, m_stream);
+		  cudaStreamSynchronize(m_stream);
 
+		  if (verbose_peak_log) {
+			  for (int i = 0; i < num_depth_plane; ++i) {
+				  std::cout << "Depth plane " << i << " alpha: " << alpha_range[i] << " Brenner score: " << brenner_scores[i] << std::endl;
+			  }
+		  }
 
-		// std::vector<cv::Mat> volume_image_show(num_depth_plane);
-		// std::vector<cv::Mat> volume_image_show_big(num_depth_plane);
-		// for (int i = 0; i < num_depth_plane; i++) {
-		//	 volume_image_show[i].convertTo(volume_image_show_big, CV_8UC3, 255.0);
-		//	 cv::resize(volume_image[i], volume_image_show[i], cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
-		//	 cv::rectangle(volume_image_show[i], cv::Rect(focus_roi.x * 10, focus_roi.y * 10, focus_roi.width * 10, focus_roi.height * 10), cv::Scalar(0, 0, 255), 2);
-		//	 cv::imshow("vloume_images_show", volume_image_show[i]);
-		//	 cv::waitKey(1000);
-		//}
-		//
-	
-		 std::vector<float> brenner_scores(num_depth_plane);
-		 cudaMemcpyAsync(brenner_scores.data(), d_brenner_scores, num_depth_plane * sizeof(float), cudaMemcpyDeviceToHost, m_stream);
-		 cudaStreamSynchronize(m_stream);
-
-		 std::cout << "target ID" << target.id << std::endl;
-		 for(int i = 0; i < num_depth_plane; i++){
-			 std::cout << "Depth plane " << i << " Brenner score: " << brenner_scores[i] << std::endl;
-		 }
-		 if (get_zposition(brenner_scores, alpha_range, target)) {
-			//control the stage to target.current(x,y,z) position
+	 
+		  float score_best = 0.0f;
+		  int peak_count = 0;
+		  BeadMetrics metrics;
+		  const cv::Rect roi(roi_x, roi_y, roi_width, roi_height);
+		  const bool valid = get_zposition(brenner_scores, alpha_range, target, score_best, peak_count);
+		  const bool measured = valid && generate_best_view(target, roi, metrics);
+		  if (!measured) {
+			  cv::Mat status(100, 300, CV_8UC3, cv::Scalar::all(0));
+			  cv::putText(status, "Frame " + std::to_string(frameId), {8, 28}, cv::FONT_HERSHEY_SIMPLEX, .55, cv::Scalar::all(255));
+			  cv::putText(status, valid ? "Refocus failed" : "No valid peak", {8, 62}, cv::FONT_HERSHEY_SIMPLEX, .55, cv::Scalar::all(255));
+			  cv::imshow("Optimal image - ID " + std::to_string(target.id), status);
+		  }
+		  target.windowsCreate = true;
+		
+          csv << frameId << ',' << target.id << ',' << target.current.x << ','
+              << target.current.y << ',' << peak_count << ',';
+          if (valid) csv << target.current.z_alpha << ',' << target.current.z_um << ',' << score_best;
+          else csv << ",,";
+          csv << ',';
+          if (measured) csv << metrics.peakAboveBackground;
+		  csv << ',';
+		  if (metrics.fraction3x3 >= 0) csv << metrics.fraction3x3;
+		  csv << ',';
 		 
 
-			 generate_best_view(target);
-		 };
+		  // Save Brenner scores
+		  for (float score : brenner_scores)
+			  csv << ',' << score;
 
-	
-	
-	}
+		  csv << '\n';
+	 }
+      csv.flush();
+     if (!csv) throw std::runtime_error("Cannot write signal.csv");
 	 return;
 }
 
-void LightFieldProcess::generate_best_view(TargetState& target) {
+bool LightFieldProcess::generate_best_view(const TargetState& target, const cv::Rect& roi, BeadMetrics& metrics) {
 	dim3 block(16, 16);
 	dim3 grid_1((n_cols + 15) / 16, (n_rows + 15) / 16, 1);
 	float z_best = target.current.z_alpha;
+	float z_distance = target.current.z_um;
 	cudaError_t err = cudaMemcpyAsync(d_alpha_1, &z_best,
 		sizeof(float),
 		cudaMemcpyHostToDevice, m_stream);
 	if (err != cudaSuccess) {
 		printf("Copying refocus alpha failed: %s\n", cudaGetErrorString(err));
-		return;
+		return false;
 	}
-	shift_and_sum_kernel << <grid_1, block, 0, m_stream >> > (d_images, d_volume_1,
+	shift_and_sum_kernel <<<grid_1, block, 0, m_stream >>> (d_images, d_volume_1,
 		n_rows, n_cols, patchSize,
 		d_alpha_1, 1);
 	err = cudaGetLastError();
 	if (err != cudaSuccess) {
 		printf("Launching refocus kernel failed: %s\n", cudaGetErrorString(err));
-		return;
+		return false;
 	}
 
 	cv::Mat volume_image(n_rows, n_cols, CV_32FC3);
@@ -403,32 +494,30 @@ void LightFieldProcess::generate_best_view(TargetState& target) {
 	}
 	if (err != cudaSuccess) {
 		printf("Reading refocused image failed: %s\n", cudaGetErrorString(err));
-		return;
+		return false;
 	}
-
-	cv::Mat volume_image_show;
-	cv::Mat volume_image_show_big;
-	volume_image.convertTo(volume_image_show, CV_8UC3, 255.0);
-	cv::resize(volume_image_show, volume_image_show_big, cv::Size(n_cols * 10, n_rows * 10), 0, 0, cv::INTER_NEAREST);
-	cv::putText(volume_image_show_big,
-		cv::format("id:%.d ",target.id),
-		cv::Point(10, 140),
-		cv::FONT_HERSHEY_SIMPLEX,
-		0.6,
-		cv::Scalar(255, 255, 255),
-		1,
-		cv::LINE_AA);
-	cv::putText(volume_image_show_big, cv::format("x = %.3f", target.current.x), cv::Point(10, 160),cv::FONT_HERSHEY_SIMPLEX,0.6,cv::Scalar(255, 255, 255),1,cv::LINE_AA);
-	cv::putText(volume_image_show_big, cv::format("y = %.3f", target.current.y), cv::Point(10, 180), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
-	cv::putText(volume_image_show_big, cv::format("z = %.3f", z_best), cv::Point(10, 200), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
-	cv::drawMarker(volume_image_show_big, cv::Point2f(cvRound(target.current.x * 10), cvRound(target.current.y * 10)), cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 20, 2);
-	cv::putText(volume_image_show_big, std::to_string(target.id), cv::Point2f(cvRound(target.current.x * 10), cvRound(target.current.y * 10)) + cv::Point2f(4, -4), cv::FONT_HERSHEY_SIMPLEX, 0.35, cv::Scalar(0, 255, 255));
-	const std::string windowName = "Optimal image - ID " + std::to_string(target.id);
-	cv::imshow(windowName, volume_image_show_big);
-	target.windowsCreate = true;
-
-
+	metrics = measure_bead(volume_image(roi));
+    cv::Mat preview8, large, display;
+    volume_image.convertTo(preview8, CV_8UC3, 255.0);
+    cv::resize(preview8, large, cv::Size(), 10, 10, cv::INTER_NEAREST);
+    cv::rectangle(large, cv::Rect(roi.x * 10, roi.y * 10, roi.width * 10, roi.height * 10),
+                  cv::Scalar(0, 180, 255), 1);
+    cv::copyMakeBorder(large, display, 0, 104, 0, (std::max)(0, 270 - large.cols),
+                       cv::BORDER_CONSTANT, cv::Scalar::all(0));
+    const auto line = [&](int y, const std::string& text) {
+        cv::putText(display, text, cv::Point(6, large.rows + y), cv::FONT_HERSHEY_SIMPLEX,
+                    0.46, cv::Scalar::all(255), 1, cv::LINE_AA);
+    };
+    line(17, "Frame " + std::to_string(frameId) + "   ID " + std::to_string(target.id));
+    line(36, cv::format("X = %.2f   Y = %.2f px", target.current.x, target.current.y));
+    line(55, cv::format("Alpha = %.6f", z_best));
+    line(74, cv::format("Distance = %+.3f um", z_distance));
+    line(93, metrics.fraction3x3 >= 0 ? cv::format("3x3 fraction = %.4f", metrics.fraction3x3)
+                                     : "3x3 fraction = NA");
+    cv::imshow("Optimal image - ID " + std::to_string(target.id), display);
+    return true;
 }
+
 void LightFieldProcess::cuda_preprocess(const cv::Mat& image_mla) {
 	
 	CV_Assert(image_mla.type() == CV_8UC3);
@@ -531,89 +620,173 @@ void LightFieldProcess::search_xy(const cv::Mat& image) {
         track.isValue = true;
         targets.push_back(track);
     }
-	std::cout << "target's number" << targets.size() << std::endl;
+	if (verbose_peak_log) std::cout << "target's number" << targets.size() << std::endl;
 }
-bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target) {
+bool LightFieldProcess::get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target, float& score_best, int& peak_count) {
+	//setting alpha&z_distance
+	constexpr double k_z = 2346.40;
+	constexpr double alpha_ref = 0.999569;
+		
+	
+	
 	target.hasZPosition = false;
-	std::vector<focusPeak> peaks = check_peak(scores, alpha_range);
-	if (peaks.empty()) {
-		std::cout << "No valid peaks found in the scores." << std::endl;
+	std::vector<focusPeak> peaks_raw = check_peak_raw(scores, alpha_range);
+    peak_count = static_cast<int>(peaks_raw.size());
+
+	// Compare the highest fitted peaks before applying tracking history.
+	const auto higher_score = [](const focusPeak& a, const focusPeak& b) {
+		return a.score > b.score;
+	};
+	/*std::sort(peaks.begin(), peaks.end(), higher_score);*/
+	std::sort(peaks_raw.begin(), peaks_raw.end(), higher_score);
+
+	if (verbose_peak_log)
+        std::cout << "[alpha] frame=" << frameId << " target=" << target.id
+                  << " peaks=" << peak_count << '\n';
+
+    if (peaks_raw.empty()) {
 		return false;
 	}
-	std::sort(peaks.begin(), peaks.end(), [](const focusPeak& a, const focusPeak& b) {
-		return a.score > b.score;
-		});
-	/*if(peaks.size() > 3) {
-		peaks.resize(3);
+	auto selected = peaks_raw.begin();
+	if (target.hasZhistory && peaks_raw.size() > 1) {
+		const float last_valid_z = target.current.z_alpha;
+		selected = std::min_element(peaks_raw.begin(), peaks_raw.end(),
+			[last_valid_z](const focusPeak& a, const focusPeak& b) {
+				return std::abs(a.alpha - last_valid_z) < std::abs(b.alpha - last_valid_z);
+			});
 	}
-	std::sort(
-		peaks.begin(),
-		peaks.end(),
-		[](const focusPeak& a, const focusPeak& b) {
-			return a.alpha < b.alpha;
-		}
-	);*/
-	float selected_z;
-	float selected_z_score;
-	if (peaks.size() == 1) {
-		// only one peak, and set it as the current Z position
-		selected_z = peaks[0].alpha;
-		selected_z_score = peaks[0].score;
-	}
-	else {
-		// have two or three peaks
-		if(!target.hasZhistory) {
-			// if no previous Z position, choose the first peak
-			selected_z = peaks.front().alpha;
-			selected_z_score = peaks.front().score;
-		}
-		else {
-			// have many peaks, and choose the one closest to the previous Z position
-			const float last_valid_z = target.current.z_alpha;
-			const auto nearest_peak = std::min_element(
-				peaks.begin(),
-				peaks.end(),
-				[last_valid_z](const focusPeak& a,
-					const focusPeak& b) {
-						return std::abs(a.alpha - last_valid_z) <
-							std::abs(b.alpha - last_valid_z);
-				}
-			);
-			selected_z = nearest_peak->alpha;
-			selected_z_score = nearest_peak->score;
-		}
-	}
+	const float selected_z = selected->alpha;
+	const float selected_z_score = selected->score;
 	if (target.hasZhistory) {
 		target.previous.z_alpha = target.current.z_alpha;
 	}
+	double z_um =
+		k_z * (selected_z - alpha_ref);
+
+
 
 	target.current.z_alpha = selected_z;
+	target.current.z_um = z_um;
 	target.hasZPosition = true;
 	target.hasZhistory = true;
 
-	std::cout << "z_best" << selected_z << "score:" << selected_z_score << std::endl;
+	score_best = selected_z_score;
+	if (verbose_peak_log)
+        std::cout << "[tracking] target=" << target.id << " alpha=" << selected_z
+                  << " distance_um=" << target.current.z_um << " score=" << selected_z_score << '\n';
 	return true;
 }
 
+
+
+//obtain the peak value using no smooth method
+std::vector<focusPeak> LightFieldProcess::check_peak_raw(const std::vector<float>& scores, const std::vector<float>& alpha_range) {
+	std::vector<focusPeak> peaks;
+
+	if (scores.size() < 3 || scores.size() != alpha_range.size()) {
+		std::cout << "Scores size is too small or does not match alpha_range size, no valid peaks." << std::endl;
+		return peaks;
+	}
+
+	const int count = static_cast<int>(scores.size());
+
+	// 1. 寻找局部最大值
+	for (int i = 1; i < count - 1; ++i) {
+
+		const double left = scores[i - 1];
+		const double center = scores[i];
+		const double right = scores[i + 1];
+
+		// 判断当前点是否为局部最大值
+		if (!(center > left && center >= right)) {
+			continue;
+		}
+
+		// 2. 获取相邻三个采样点
+		const double x1 = alpha_range[i - 1];
+		const double x2 = alpha_range[i];
+		const double x3 = alpha_range[i + 1];
+
+		const double y1 = left;
+		const double y2 = center;
+		const double y3 = right;
+
+		// 默认使用原始最大值
+		double fitted_alpha = x2;
+		double fitted_score = y2;
+
+		// 3. 三点二次曲线拟合
+		// y = a(x - x2)^2 + b(x - x2) + y2
+		// 支持非等间隔采样
+
+		const double h1 = x2 - x1;
+		const double h2 = x3 - x2;
+
+		if (h1 > 0.0 && h2 > 0.0) {
+
+			const double slope_left = (y2 - y1) / h1;
+			const double slope_right = (y3 - y2) / h2;
+
+			const double a =
+				(slope_right - slope_left) / (h1 + h2);
+
+			const double b = slope_left + a * h1;
+
+			// 判断抛物线是否向下开口
+			if (a < -1e-12) {
+
+				const double offset = -b / (2.0 * a);
+				const double vertex = x2 + offset;
+
+				// 拟合顶点必须位于三个采样点之间
+				if (vertex >= x1 && vertex <= x3) {
+
+					fitted_alpha = vertex;
+
+					fitted_score =
+						a * offset * offset +
+						b * offset +
+						y2;
+				}
+			}
+		}
+		peaks.push_back({
+			static_cast<float>(fitted_alpha),
+			static_cast<float>(fitted_score)
+			});
+
+	}
+
+
+	if (verbose_peak_log) std::cout << "peaks's number" << peaks.size() << std::endl;
+
+	return peaks;
+}
+
+//obtain the peak using the smooth method
 std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& scores, const std::vector<float>& alpha_range) {
 	std::vector<focusPeak> peaks;
-	if(scores.size() < 3  || scores.size() != alpha_range.size()) {
+
+	if (scores.size() < 3 || scores.size() != alpha_range.size()) {
 		std::cout << "Scores size is too small or does not match alpha_range size, no valid peaks." << std::endl;
 		return peaks;
 	}
 
 	int count = scores.size();
 	std::vector<float> smooth_scores = scores;
-	for(int i = 1; i < count - 1; ++i) {
+
+	for (int i = 1; i < count - 1; ++i) {
 		smooth_scores[i] =
 			0.25f * scores[i - 1] +
 			0.50f * scores[i] +
 			0.25f * scores[i + 1];
 	}
+
 	const auto minmax = std::minmax_element(
 		smooth_scores.begin(),
 		smooth_scores.end()
 	);
+
 
 	const float min_score = *minmax.first;
 	const float max_score = *minmax.second;
@@ -639,12 +812,12 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		const float right = smooth_scores[i + 1];
 
 		if (!(center > left && center >= right)) {
-			std::cout << "cannot find the center value once time" << std::endl;
+			if (verbose_peak_log) std::cout << "cannot find the center value once time" << std::endl;
 			continue;
 		}
 
 		if (center < minimum_height) {
-			std::cout << "The peak value is lower than minimum height" << std::endl;
+			if (verbose_peak_log) std::cout << "The peak value is lower than minimum height" << std::endl;
 			continue;
 		}
 
@@ -663,7 +836,7 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 			center - (std::max)(left_min, right_min);
 
 		if (prominence < minimum_prominence) {
-			std::cout << "peak value is lower than minimum prominence" << std::endl;
+			if (verbose_peak_log) std::cout << "peak value is lower than minimum prominence" << std::endl;
 			continue;
 		}
 
@@ -687,7 +860,7 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		const double denominator3 = (x3 - x1) * (x3 - x2);
 
 		double fitted_alpha = x2;
-		double fitted_score = y2;
+		double fitted_score_smooth = y2;
 
 		if (std::abs(denominator1) > 1e-12 &&
 			std::abs(denominator2) > 1e-12 &&
@@ -715,7 +888,7 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 				// 拟合结果必须位于相邻两个深度平面之间
 				if (vertex >= x1 && vertex <= x3) {
 					fitted_alpha = vertex;
-					fitted_score =
+					fitted_score_smooth =
 						a * vertex * vertex +
 						b * vertex +
 						c;
@@ -724,11 +897,14 @@ std::vector<focusPeak> LightFieldProcess::check_peak(const std::vector<float>& s
 		}
 
 		peaks.push_back({
-			
 			static_cast<float>(fitted_alpha),
-			static_cast<float>(fitted_score)
+			static_cast<float>(fitted_score_smooth)
 			});
+
 	}
-	std::cout << "peaks's number" << peaks.size() << std::endl;
+
+
+	if (verbose_peak_log) std::cout << "peaks's number" << peaks.size() << std::endl;
+
 	return peaks;
 }

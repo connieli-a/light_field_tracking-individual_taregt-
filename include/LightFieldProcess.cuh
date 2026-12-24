@@ -1,4 +1,6 @@
 #pragma once
+#include <fstream>
+#include "bead_metrics.h"
 #include <cuda_runtime.h>
 #include <opencv2/opencv.hpp>
 
@@ -7,6 +9,7 @@
 struct CircleInf;
 struct TargetState;
 struct focusPeak;
+struct ROI;
 struct Vec3f {
 	float x, y, z;
 
@@ -24,11 +27,15 @@ public:
 private:
 	void cuda_preprocess(const cv::Mat& image_mla);
 	std::vector<TargetState> targets;
+	std::ofstream csv{"signal.csv"};
+	unsigned long long frameId = 0;
 	int nextTargetId = 1;
 	void search_xy(const cv::Mat& image);
 	std::vector<focusPeak> check_peak(const std::vector<float>& scores, const std::vector<float>& alpha_range);
-	bool get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target);
-	void generate_best_view(TargetState& target);
+	std::vector<focusPeak> check_peak_raw(const std::vector<float>& scores, const std::vector<float>& alpha_range);
+
+	bool get_zposition(const std::vector<float>& scores, const std::vector<float>& alpha_range, TargetState& target, float& score_best, int& peak_count);
+	bool generate_best_view(const TargetState& target, const cv::Rect& roi, BeadMetrics& metrics);
 
 	cv::cuda::GpuMat d_img;
 	cudaStream_t m_stream;
@@ -53,13 +60,13 @@ private:
 	int image_rows;
 	int image_cols;
 	int patch_area = patchSize * patchSize;
-	int num_depth_plane = 5;
+	int num_depth_plane;
 	int mid_idx = patchSize / 2;
 
 	std::vector<float> alpha_range;
-	float start = 0.85;
-	float end = 1.25;
-	float step = static_cast<float>(end - start) / static_cast<float>(num_depth_plane - 1);
+	/*float start = 0.65;
+	float end = 1.45;
+	float step = static_cast<float>(end - start) / static_cast<float>(num_depth_plane - 1);*/
 
 };
 
